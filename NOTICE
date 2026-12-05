@@ -1,0 +1,23 @@
+本项目包含或安装时获取以下第三方组件：
+
+1. NeteaseCloudMusicApiLibCCT — colorgarden — GPL-2.0
+   https://github.com/colorgarden/NeteaseCloudMusicApiLibCCT
+   本项目修改了 12 个文件（files/ncm/，文件头有修改标注）。
+
+2. NeteaseCloudMusicApi — Binaryify — MIT
+   https://github.com/Binaryify/NeteaseCloudMusicApi
+
+3. aeslua-cc — AngusAU293 — LGPL
+   https://github.com/AngusAU293/aeslua-cc
+
+4. cc_big_http — xingluo — GPL-2.0
+   https://git.liulikeji.cn/xingluo/cc_big_http
+
+5. cc_speakerlib — MPL-2.0
+   https://git.liulikeji.cn/xingluo/cc_speakerlib
+
+6. qrcode-generator — kazuhikoarase — MIT
+   https://github.com/kazuhikoarase/qrcode-generator
+   内嵌于 qr-tool.html，保留原版权注释。
+
+第 3/4/5 项为安装时从上游获取，不随本项目再分发。

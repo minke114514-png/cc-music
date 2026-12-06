@@ -2,6 +2,15 @@
 
 CC:Tweaked 网易云音乐客户端。支持中文播放界面、搜索、歌单与循环播放。播放器里的「返回」会回到当前列表页，← / → 可切歌，空格暂停，A / D 定位。
 
+## 版本
+
+| 版本 | 发布说明与下载 | 源码 |
+| --- | --- | --- |
+| v1.1.0（当前版） | [v1.1.0 Release](https://github.com/minke114514-png/cc-music/releases/tag/v1.1.0) | [v1.1.0 源码](https://github.com/minke114514-png/cc-music/tree/v1.1.0) |
+| v1.0.0（初版归档） | [v1.0.0 Release](https://github.com/minke114514-png/cc-music/releases/tag/v1.0.0) | [v1.0.0 源码](https://github.com/minke114514-png/cc-music/tree/v1.0.0) |
+
+安装命令按版本标签固定。各版改动见 [更新记录](CHANGELOG.md)。
+
 ## 安装
 
 在带扬声器的高级电脑中运行。服务器需启用 HTTP，并允许安装源、依赖源和你选择的音源、转码服务。

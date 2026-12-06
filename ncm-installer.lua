@@ -78,6 +78,10 @@ local CONFIG = {
 }
 
 local args = { ... }
+if args[3] then
+  assert(args[3]:match("^/%.cc%-music%-stage%-%d+/$"), "invalid staging path")
+  CONFIG.root = args[3]
+end
 
 -- ------------------------------------------------------------------- log file
 -- Every line this installer prints is also appended, one line at a time, to a
@@ -446,60 +450,24 @@ local function contentLength(handle)
   return nil
 end
 
--- Read a single-response body in chunks, drawing the download bar as it
--- arrives, and return the whole body, the received byte count and the
--- advertised Content-Length (nil when the server sent none). CC:Tweaked's
--- read(n) blocks until n bytes or EOF and returns nil at EOF, so the bar
--- follows the network. CraftOS-PC's read(n) is a non-blocking readsome() that
--- can return "" once it has drained its buffer; the first empty read falls
--- back to readAll() (which blocks until the rest is buffered) so the installer
--- still terminates with the whole archive.
-local DOWNLOAD_CHUNK = 32768
+-- On Unicode-enabled CC, the string length operator counts characters.
+local function byteLength(bytes)
+  local low, high = 0, 1
+  while bytes:byte(high) do high = high * 2 end
+  while high - low > 1 do
+    local middle = math.floor((low + high) / 2)
+    if bytes:byte(middle) then low = middle else high = middle end
+  end
+  return low
+end
 
 local function readBodyProgress(handle, label)
   local total = contentLength(handle)
-  local out, got, drewFinal = {}, 0, false
-  local function detail(n)
-    if total and total > 0 then return humanBytes(n) end
-    return humanBytes(n) .. " (no Content-Length)"
-  end
-  if type(handle.read) == "function" then
-    while true do
-      local chunk = handle.read(DOWNLOAD_CHUNK)
-      if chunk == nil then break end
-      if #chunk == 0 then
-        if type(handle.readAll) == "function" then
-          local rest = handle.readAll() or ""
-          if #rest > 0 then
-            out[#out + 1] = rest
-            got = got + #rest
-            drewFinal = drawProgress(label, got, total, detail(got))
-          end
-        end
-        break
-      end
-      out[#out + 1] = chunk
-      got = got + #chunk
-      drewFinal = drawProgress(label, got, total, detail(got))
-    end
-  end
-  if got == 0 and type(handle.readAll) == "function" then
-    local body = handle.readAll() or ""
-    if #body > 0 then
-      drawProgress(label, #body, total, detail(#body))
-      return body, #body, total
-    end
-  end
-  if total and total > 0 and got >= total and not drewFinal then
-    -- Guarantee a clean 100% frame even if the last draws were throttled.
-    drawProgress(label, total, total, detail(total))
-  elseif not drewFinal then
-    -- A truncated body: draw the real byte count so the bar never claims 100%
-    -- for a short read. The byte-count check reports the mismatch right after.
-    lastDraw = 0
-    drawProgress(label, got, total, detail(got))
-  end
-  return table.concat(out), got, total
+  -- Some CraftOS-PC builds pad the final chunk of a read(n) call.
+  local body = handle.readAll() or ""
+  local size = byteLength(body)
+  drawProgress(label, size, total, humanBytes(size))
+  return body, size, total
 end
 
 -- Plain single-response GET via the built-in http API, with a few retries.
@@ -556,7 +524,7 @@ end
 
 -- A valid USTAR archive starts with a header carrying the "ustar" magic.
 local function tarMagicOk(body)
-  return #body >= 512 and body:sub(258, 262) == "ustar"
+  return body:byte(512) ~= nil and body:sub(258, 262) == "ustar"
 end
 
 -- Pass 1: measure an in-memory USTAR archive without writing anything.
@@ -568,7 +536,7 @@ end
 -- directories - so the caller can add PER_ENTRY_OVERHEAD per entry.
 local function measureTar(body)
   local total, entries, pos = 0, 0, 1
-  while pos + 511 <= #body do
+  while body:byte(pos + 511) do
     local hdr = body:sub(pos, pos + 511)
     local name, _, size = tarHeader(hdr)
     if name == "" then break end -- end-of-archive marker
@@ -584,7 +552,7 @@ end
 -- missing, so the operator can see what the server actually returned.
 local function tarDiagnostics(body)
   local names, entries, pos = {}, 0, 1
-  while pos + 511 <= #body do
+  while body:byte(pos + 511) do
     local hdr = body:sub(pos, pos + 511)
     local name, full, size = tarHeader(hdr)
     if name == "" then break end -- end-of-archive marker
@@ -600,7 +568,7 @@ end
 -- anything is written to disk.
 local function tarHasEntry(body, want)
   local pos = 1
-  while pos + 511 <= #body do
+  while body:byte(pos + 511) do
     local hdr = body:sub(pos, pos + 511)
     local name, full, size, typeflag = tarHeader(hdr)
     if name == "" then break end -- end-of-archive marker
@@ -616,7 +584,8 @@ end
 local function checkTar(step, source, body, required)
   stepStart(step)
   local entries, names = tarDiagnostics(body)
-  local found = ("found %d entries, body %d bytes"):format(entries, #body)
+  local length = byteLength(body)
+  local found = ("found %d entries, body %d bytes"):format(entries, length)
   if #names > 0 then found = found .. ", first entries: " .. table.concat(names, ", ") end
 
   if not tarMagicOk(body) or entries == 0 then
@@ -627,7 +596,7 @@ local function checkTar(step, source, body, required)
     log("  archive sanity: %s", found)
     return nil, ("required entry %s is missing (%s)"):format(required, found)
   end
-  log("  archive sanity: OK (%d entries, body %d bytes)", entries, #body)
+  log("  archive sanity: OK (%d entries, body %d bytes)", entries, length)
   return entries
 end
 
@@ -638,13 +607,18 @@ end
 -- failed and the filesystem's own error text instead of a raw traceback.
 local function extractTar(body, root, entries, step, source)
   local count, pos, done = 0, 1, 0
-  while pos + 511 <= #body do
+  while body:byte(pos + 511) do
     local hdr = body:sub(pos, pos + 511)
     local name, full, size, typeflag = tarHeader(hdr)
     if name == "" then break end -- end-of-archive marker
     pos = pos + 512
     done = done + 1
     local ok, err = pcall(function()
+      local safePath = full:gsub("/+$", "")
+      assert((safePath == "ncm" and typeflag == "5" or safePath:match("^ncm/"))
+        and fs.combine("", safePath) == safePath, "archive path outside ncm")
+      assert(typeflag == "0" or typeflag == "\0" or typeflag == "5", "unsupported archive entry")
+      assert(size == 0 or body:byte(pos + size - 1), "truncated archive entry")
       if typeflag == "5" then
         mkdirp((root .. full):gsub("/+$", ""))
       else
@@ -746,7 +720,7 @@ local function fetchDep(url, dest, what, step)
     failStep(step, dest, fsErrorText(werr),
       "the target filesystem is full or read-only; free space or choose another install root")
   end
-  return #body
+  return got
 end
 
 -- --------------------------------------------------------------------- main
@@ -833,8 +807,8 @@ for i = 1, #bundleSources do
         failStep("check free space", root, tostring(free),
           "the filesystem cannot report free space; check the computer's disk")
       end
-      log("  free %d bytes, needed %d bytes (%d entries)", free, needed, entries)
-      if free < needed then
+      log("  free %s bytes, needed %d bytes (%d entries)", tostring(free), needed, entries)
+      if type(free) == "number" and free < needed then
         failStep("check free space", root,
           ("not enough disk space: %d bytes free, this archive needs about %d bytes (%d entries)")
             :format(free, needed, entries),
@@ -908,11 +882,13 @@ end
 -- so its automatic detection finds it. `ncm/cli` launches it by absolute path
 -- to play .dfpwm passthrough links and mp3/aac links, which it transcodes
 -- remotely through its -server default.
-local spBytes, spErr = fetchDep(CONFIG.speakerlib, libDir .. "speaker.lua",
-  "cc_speakerlib (the `speaker` program)", "download speakerlib.lua")
-if not spBytes then
-  failStep("download speakerlib.lua", CONFIG.speakerlib, spErr,
-    "allow git.liulikeji.cn in the server's http whitelist, or fetch speakerlib.lua manually")
+if not args[3] then
+  local spBytes, spErr = fetchDep(CONFIG.speakerlib, libDir .. "speaker.lua",
+    "cc_speakerlib (the speaker program)", "download speakerlib.lua")
+  if not spBytes then
+    failStep("download speakerlib.lua", CONFIG.speakerlib, spErr,
+      "allow git.liulikeji.cn in the server's http whitelist, or fetch speakerlib.lua manually")
+  end
 end
 
 -- 6. verify files landed and print usage.
@@ -925,8 +901,8 @@ local checks = {
   root .. "ncm/init.lua",
   libDir .. "aeslua.lua",
   libDir .. "cc_big_http.lua",
-  libDir .. "speaker.lua",
 }
+if not args[3] then checks[#checks + 1] = libDir .. "speaker.lua" end
 local missing = {}
 for _, p in ipairs(checks) do
   local ok = fs.exists(p)
@@ -937,8 +913,7 @@ if #missing > 0 then
   failStep("verify installed files", root, "missing after install: " .. table.concat(missing, ", "),
     "re-run the installer; if it repeats, delete " .. root .. "ncm and retry")
 end
-log("Verifying ... OK (%sncm/init.lua, %saeslua.lua, %scc_big_http.lua, %sspeaker.lua present)",
-  root, libDir, libDir, libDir)
+log("Verifying ... OK")
 
 log("")
 log("Done. To use it:")

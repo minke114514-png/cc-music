@@ -1,27 +1,5 @@
 -- Modified by cc-music (GPL-2.0) on 2026-12-05. Original: colorgarden/NeteaseCloudMusicApiLibCCT.
--- ncm/cli.lua
--- A command-line NetEase Cloud Music client for CC:Tweaked.
---
--- This file lives inside the published `ncm/` bundle, so after installing the
--- library it is available at /ncm/cli.lua. Run it from the shell as:
---
---   ncm/cli
---
--- Features:
---   * QR-code login, rendered straight in the terminal, with the resulting
---     cookie persisted to /ncm_cookie and reloaded on the next start.
---   * Keyword search and pick-a-number playback.
---   * Play by song ID.
---   * Play a .dfpwm (built-in decoder, or the optional `speaker` program).
---
--- Playback is strictly local. FLAC direct links are stream-decoded on the
--- computer by ncm.util.audio; DFPWM is handled by the built-in decoder (or by
--- the `speaker` program, which plays DFPWM without transcoding). This program
--- never asks a remote service to transcode audio.
---
--- UI strings are ASCII only (CC's default font has no CJK glyphs). Song and
--- artist names coming back from the API may contain Chinese; they are data and
--- are printed as-is.
+-- CC:Tweaked 网易云客户端。设备和自定义转码由解码模块接入。
 
 package.path = "/?.lua;/?/init.lua;" .. package.path
 
@@ -119,67 +97,216 @@ end
 -- which costs the computer almost no CPU - the way to get smooth audio when
 -- local decoding cannot keep up, and the only option for mp3/aac, which the
 -- pure-Lua decoder cannot touch at all.
-local function launchSpeakerProgram(url, note)
-  if not fs.exists(SPEAKER_PROGRAM) then
-    print("The speaker program is not installed (" .. SPEAKER_PROGRAM .. ").")
-    return false
+local function clipList(text, width)
+  text = tostring(text or ""):gsub("[%z\1-\31\127]", " ")
+  local used, last = 0, 0
+  for glyph, nextOffset in text:gmatch("([%z\1-\127\194-\244][\128-\191]*)()") do
+    used = used + (glyph:byte() >= 224 and 2 or 1)
+    if used > width then break end
+    last = nextOffset - 1
   end
-  if note then print(note) end
-  print("Handing the link to the speaker program (transcode service -> DFPWM)...")
-  shell.run(SPEAKER_PROGRAM, url, "-id", "ncm_cli")
-  return true
+  return text:sub(1, last)
 end
 
--- Resolve a URL for `id` (lossless when the account allows it) and play it
--- through the speaker program, which has the remote transcode service turn it
--- into DFPWM. That keeps CPU use near zero, so playback is smooth; the local
--- pure-Lua FLAC decoder stays available as an API (see audio.lua and
--- examples/verify_decode.lua).
-local function playSong(id, displayName)
-  clearScreen()
-  if displayName then print("Song: " .. tostring(displayName)) end
-  print("Requesting a lossless (FLAC) URL...")
-
-  local ok, res = pcall(ncm.song_url_v1, { id = id, level = "lossless", cookie = cookie })
-  if not ok then
-    print("Request failed: " .. errText(res))
-    waitForEnter()
-    return
-  end
-
-  local entry = res.body and res.body.data and res.body.data[1]
-  local url = entry and entry.url
-  if not url or url == "" then
-    print("No playable URL. The song may be unavailable, or this account")
-    print("has no lossless/VIP access.")
-    waitForEnter()
-    return
-  end
-
-  -- Everything goes to the speaker program. It asks its transcode service
-  -- (-server, default http://newgmapi.liulikeji.cn/api/ffmpeg) for a DFPWM
-  -- stream, so playback costs this computer almost no CPU and is smooth even
-  -- though a pure-Lua FLAC decode cannot keep up in real time.
-  local kind = tostring(entry.type or ""):lower()
-  launchSpeakerProgram(url, ("type=%s level=%s")
-    :format(kind ~= "" and kind or "?", tostring(entry.level or "?")))
-  waitForEnter()
-end
-
-local function playSongLoop(id, displayName)
+local function pickList(title, lines, anchor, default)
+  anchor = anchor or 1
   while true do
+    local w, h = term.getSize()
+    local rows = math.max(1, h - 4)
+    local pages = math.ceil(#lines / rows)
+    local page = math.min(pages, math.floor((anchor - 1) / rows) + 1)
+    local first = (page - 1) * rows + 1
+    local last = math.min(first + rows - 1, #lines)
+
     clearScreen()
-    if displayName then print("单曲循环: " .. tostring(displayName)) end
-    print("Ctrl+T 停止")
-    local ok, res = pcall(ncm.song_url_v1, { id = id, level = "lossless", cookie = cookie })
-    local entry = ok and res.body and res.body.data and res.body.data[1]
-    local url = entry and entry.url
-    if not url or url == "" then
-      print("没有可播放的音源")
-      waitForEnter()
+    local suffix = pages > 1 and (" [%d/%d]"):format(page, pages) or ""
+    term.write(clipList(title, w - #suffix) .. suffix)
+    for i = first, last do
+      term.setCursorPos(1, i - first + 2)
+      term.write(clipList(lines[i], w))
+    end
+    term.setTextColor(colors.cyan)
+    if pages > 1 then
+      term.setCursorPos(1, h - 1)
+      term.write("[上页]")
+      term.setCursorPos(8, h - 1)
+      term.write("[下页]")
+    end
+    term.setCursorPos(15, h - 1)
+    term.write("[返回]")
+    term.setTextColor(colors.white)
+    term.setCursorPos(1, h)
+    term.write(default and "序号/回车选默认" or "序号回车 / Esc 返回")
+    local input = ""
+    while true do
+      local ev, key, x, y = os.pullEvent()
+      local turn
+      if ev == "char" and key:match("^[0-9nNpP]$") and #input < 4 then
+        input = input .. key
+        term.write(key)
+      elseif ev == "key" then
+        if key == keys.escape then return nil end
+        if key == keys.backspace and input ~= "" then
+          input = input:sub(1, -2)
+          local col = term.getCursorPos()
+          term.setCursorPos(col - 1, h)
+          term.write(" ")
+          term.setCursorPos(col - 1, h)
+        elseif key == keys.enter then
+          if input == "" then return default end
+          if input:lower() == "p" then turn = -1
+          elseif input:lower() == "n" then turn = 1
+          else
+            local index = tonumber(input)
+            if index and lines[index] then return index end
+            break
+          end
+        end
+      elseif ev == "mouse_click" and key == 1 then
+        if y == h - 1 then
+          if x >= 15 and x <= 20 then return nil end
+          if pages > 1 then
+            if x >= 1 and x <= 6 then turn = -1 end
+            if x >= 8 and x <= 13 then turn = 1 end
+          end
+        elseif y >= 2 and y <= last - first + 2 then
+          return first + y - 2
+        end
+      elseif ev == "term_resize" then
+        break
+      end
+      if turn then
+        anchor = (math.max(1, math.min(pages, page + turn)) - 1) * rows + 1
+        break
+      end
+    end
+  end
+end
+
+local decoder = require("ncm.decoder")
+local player = require("ncm.player")
+local CHANNEL_FILE = "/ncm/decode-channel.cfg"
+local channel = decoder.defaultChannel
+do
+  local file = fs.open(CHANNEL_FILE, "r")
+  if file then
+    local saved = file.readLine()
+    file.close()
+    if saved == "public" then channel = "public" end
+    if (saved == "service" or saved == "vps") and decoder.configured() then channel = "service" end
+  end
+end
+
+local function channelName()
+  return channel == "service" and decoder.label or "原服务"
+end
+
+local function chooseDecoder()
+  clearScreen()
+  print("解码渠道: " .. channelName())
+  print("")
+  print("  1) " .. decoder.label)
+  print("  2) 原服务")
+  print("  回车返回")
+  local choice = prompt("请选择: ")
+  if choice == "" then return end
+  local value
+  if choice == "1" then
+    local ok, reason = decoder.configure(prompt)
+    if not ok then
+      if reason then print(reason); waitForEnter() end
       return
     end
-    launchSpeakerProgram(url)
+    value = "service"
+  elseif choice == "2" then
+    value = "public"
+  else
+    print("无效选择")
+    waitForEnter()
+    return
+  end
+  local file = fs.open(CHANNEL_FILE, "w")
+  if not file then
+    print("保存失败")
+    waitForEnter()
+    return
+  end
+  file.writeLine(value)
+  file.close()
+  channel = value
+end
+
+local function playTrack(track, navigation)
+  clearScreen()
+  print(clipList("正在获取: " .. track.title, term.getSize()))
+  local resolved, response = pcall(ncm.song_url_v1, { id = track.id, level = "lossless", cookie = cookie })
+  local entry = resolved and response and response.body and response.body.data and response.body.data[1]
+  if not entry or not entry.url or entry.url == "" then
+    print("没有可播放的音源")
+    sleep(1)
+    return "unavailable"
+  end
+
+  local ok, action = pcall(function()
+    local readPcm
+    if channel == "service" then
+      readPcm = decoder.prepare()
+      if not readPcm then return "back" end
+    end
+    return player.play(entry.url, track.title, navigation, readPcm)
+  end)
+  if ok then return action end
+  if tostring(action):find("Terminated", 1, true) then error(action, 0) end
+  clearScreen()
+  print(tostring(action))
+  waitForEnter()
+  return "back"
+end
+
+local function playQueue(tracks, index, mode)
+  local count, unavailable = #tracks, 0
+  while true do
+    local action = playTrack(tracks[index], { previous = index > 1, next = index < count })
+    if action == "previous" and index > 1 then
+      index = index - 1
+    elseif action == "next" and index < count then
+      index = index + 1
+    elseif action == "ended" or action == "unavailable" then
+      unavailable = action == "unavailable" and unavailable + 1 or 0
+      if mode == 1 or unavailable >= count or (mode == 4 and unavailable > 0) then return index end
+      if mode == 2 then
+        if index == count then return index end
+        index = index + 1
+      elseif mode == 3 then
+        index = index % count + 1
+      elseif mode == 5 and count > 1 then
+        local nextIndex = math.random(count - 1)
+        index = nextIndex >= index and nextIndex + 1 or nextIndex
+      end
+    else
+      return index
+    end
+  end
+end
+
+local PLAY_MODES = {
+  "1. 只播这一首",
+  "2. 从这里顺序播放",
+  "3. 列表循环",
+  "4. 单曲循环",
+  "5. 随机播放",
+}
+
+local function browseTracks(title, tracks)
+  local labels = {}
+  for i, track in ipairs(tracks) do labels[i] = ("%2d. %s"):format(i, track.title) end
+  local anchor
+  while true do
+    local index = pickList(title, labels, anchor)
+    if not index then return end
+    anchor = index
+    local mode = pickList("播放模式", PLAY_MODES, nil, 1)
+    if mode then anchor = playQueue(tracks, index, mode) end
   end
 end
 
@@ -187,18 +314,12 @@ local function doPlayById()
   clearScreen()
   local id = prompt("歌曲 ID: ")
   if id == "" then return end
-  local songId = tonumber(id) or id
-  io.write("单曲循环？[y/N]: ")
-  local lc = (read() or ""):lower():gsub("%s", "")
-  if lc == "y" or lc == "yes" then
-    playSongLoop(songId, nil)
-  else
-    playSong(songId, nil)
+  local mode = pickList("播放模式", { PLAY_MODES[1], "2. 单曲循环" }, nil, 1)
+  if mode then
+    playQueue({ { id = tonumber(id) or id, title = "歌曲 " .. id } }, 1, mode == 2 and 4 or 1)
   end
 end
 
--- Play a .dfpwm. The `speaker` program only accepts http(s) URLs, so it is used
--- for remote .dfpwm only; local files go through the built-in decoder.
 local function doPlayDfpwm()
   clearScreen()
   print("仅支持 DFPWM 本地播放")
@@ -251,7 +372,6 @@ local function doSearch()
   clearScreen()
   local keyword = prompt("搜索关键词: ")
   if keyword == "" then return end
-
   print("搜索中...")
   local ok, res = pcall(ncm.search, { keywords = keyword, type = 1, limit = 30, cookie = cookie })
   if not ok then
@@ -265,133 +385,12 @@ local function doSearch()
     waitForEnter()
     return
   end
-
-  local tw, th = term.getSize()
-  local rows = math.max(1, th - 4)
-  local page = 1
-  local pages = math.max(1, math.ceil(#songs / rows))
-
-  local function cut(s, maxw)
-    local total = 0
-    do local _, n = s:gsub("()", "") total = n - 1 end
-    local pos, sum = 1, 0
-    while pos <= total do
-      local b = s:byte(pos)
-      local len, cw
-      if b < 0x80 then len, cw = 1, 1
-      elseif b < 0xE0 then len, cw = 2, 1
-      elseif b < 0xF0 then len, cw = 3, 2
-      else len, cw = 4, 2 end
-      if sum + cw > maxw - 1 then
-        return s:sub(1, pos - 1) .. "~"
-      end
-      sum = sum + cw
-      pos = pos + len
-    end
-    return s
+  local tracks = {}
+  for i, song in ipairs(songs) do
+    local artist = song.artists and song.artists[1] and song.artists[1].name or "?"
+    tracks[i] = { id = song.id, title = tostring(song.name) .. " - " .. tostring(artist) }
   end
-
-  local function playIndex(idx)
-    local song = songs[idx]
-    if not song then return false end
-    local artist = (song.artists and song.artists[1] and song.artists[1].name) or "?"
-    local dn = tostring(song.name) .. " - " .. tostring(artist)
-    io.write("单曲循环？[y/N]: ")
-    local lc = (read() or ""):lower():gsub("%s", "")
-    if lc == "y" or lc == "yes" then
-      playSongLoop(song.id, dn)
-    else
-      playSong(song.id, dn)
-    end
-    return true
-  end
-
-  local function draw()
-    clearScreen()
-    print(cut(("搜索 '%s'  [%d/%d]"):format(keyword, page, pages), tw))
-    local first = (page - 1) * rows + 1
-    local last = math.min(#songs, first + rows - 1)
-    for i = first, last do
-      local song = songs[i]
-      local artist = (song.artists and song.artists[1] and song.artists[1].name) or "?"
-      local name = tostring(song.name):gsub("\n", " ")
-      print(cut(("%2d. %s - %s"):format(i, name, tostring(artist)), tw))
-    end
-    term.setCursorPos(1, th - 1)
-    term.clearLine()
-    term.setTextColor(colors.cyan)
-    term.write("[上页]")
-    term.setCursorPos(8, th - 1)
-    term.write("[下页]")
-    term.setCursorPos(15, th - 1)
-    term.write("[取消]")
-    term.setTextColor(colors.white)
-    term.setCursorPos(1, th)
-    term.clearLine()
-    term.write("输入序号播放（回车取消）: ")
-  end
-
-  while true do
-    draw()
-    local input = ""
-    local done = false
-    while not done do
-      local ev, a, b, c = os.pullEvent()
-      if ev == "char" then
-        input = input .. a
-        write(a)
-      elseif ev == "key" then
-        if a == keys.backspace then
-          if input ~= "" then
-            local total = 0
-            do local _, n = input:gsub("()", "") total = n - 1 end
-            input = input:sub(1, total - 1)
-            local x, y = term.getCursorPos()
-            if x > 1 then
-              term.setCursorPos(x - 1, y)
-              write(" ")
-              term.setCursorPos(x - 1, y)
-            end
-          end
-        elseif a == keys.enter then
-          done = true
-        end
-      elseif ev == "mouse_click" then
-        local x, y = b, c
-        if y == th - 1 then
-          if x >= 1 and x <= 6 then
-            if page > 1 then page = page - 1 end
-            done = true
-          elseif x >= 8 and x <= 13 then
-            if page < pages then page = page + 1 end
-            done = true
-          elseif x >= 15 and x <= 20 then
-            return
-          end
-        elseif y >= 2 and y <= rows + 1 then
-          local idx = (page - 1) * rows + (y - 1)
-          if idx >= 1 and idx <= #songs then
-            playIndex(idx)
-            return
-          end
-        end
-      end
-    end
-
-    local choice = input:gsub("^%s+", ""):gsub("%s+$", "")
-    if choice == "" then return end
-    if choice == "n" or choice == "N" then
-      if page < pages then page = page + 1 end
-    elseif choice == "p" or choice == "P" then
-      if page > 1 then page = page - 1 end
-    else
-      local idx = tonumber(choice)
-      if idx and idx >= 1 and idx <= #songs then
-        playIndex(idx)
-        return
-      end
-    end
-  end
+  browseTracks("搜索 " .. keyword, tracks)
 end
 
 local function doImportCookie()
@@ -513,170 +512,19 @@ local function doLogin()
   doLoginUrl()
 end
 
-local function doPlaylists()
+local function openPlaylist(playlist)
   clearScreen()
-  if not cookie then
-    print("未登录（没有保存的凭据）")
-    waitForEnter()
-    return
-  end
-
-  print("正在加载歌单...")
-  local okAcc, acc = pcall(ncm.user_account, { cookie = cookie })
-  if not okAcc or not acc.body or not acc.body.profile then
-    print("账号检查失败: " .. errText(acc))
-    waitForEnter()
-    return
-  end
-  local uid = acc.body.profile.userId
-
-  local okPl, plRes = pcall(ncm.user_playlist, { uid = uid, limit = 1000, cookie = cookie })
-  if not okPl or not plRes.body or not plRes.body.playlist then
-    print("歌单请求失败: " .. errText(plRes))
-    waitForEnter()
-    return
-  end
-  local playlists = plRes.body.playlist
-  if #playlists == 0 then
-    print("没有歌单")
-    waitForEnter()
-    return
-  end
-
-  local tw, th = term.getSize()
-  local rows = math.max(1, th - 4)
-
-  local function cut(s, maxw)
-    local total = 0
-    do local _, n = s:gsub("()", "") total = n - 1 end
-    local pos, sum = 1, 0
-    while pos <= total do
-      local b = s:byte(pos)
-      local len, cw
-      if b < 0x80 then len, cw = 1, 1
-      elseif b < 0xE0 then len, cw = 2, 1
-      elseif b < 0xF0 then len, cw = 3, 2
-      else len, cw = 4, 2 end
-      if sum + cw > maxw - 1 then
-        return s:sub(1, pos - 1) .. "~"
-      end
-      sum = sum + cw
-      pos = pos + len
-    end
-    return s
-  end
-
-  local function pick(title, lines)
-    local page = 1
-    local pages = math.max(1, math.ceil(#lines / rows))
-    while true do
-      clearScreen()
-      print(cut(title .. "  [" .. page .. "/" .. pages .. "]", tw))
-      local first = (page - 1) * rows + 1
-      local last = math.min(#lines, first + rows - 1)
-      for i = first, last do
-        print(cut(lines[i], tw))
-      end
-      term.setCursorPos(1, th - 1)
-      term.clearLine()
-      term.setTextColor(colors.cyan)
-      term.write("[上页]")
-      term.setCursorPos(8, th - 1)
-      term.write("[下页]")
-      term.setCursorPos(15, th - 1)
-      term.write("[取消]")
-      term.setTextColor(colors.white)
-      term.setCursorPos(1, th)
-      term.clearLine()
-      term.write("输入序号播放（回车取消）: ")
-
-      local input = ""
-      local done = false
-      while not done do
-        local ev, a, b, c = os.pullEvent()
-        if ev == "char" then
-          input = input .. a
-          write(a)
-        elseif ev == "key" then
-          if a == keys.backspace then
-            if input ~= "" then
-              local total = 0
-              do local _, n = input:gsub("()", "") total = n - 1 end
-              input = input:sub(1, total - 1)
-              local x, y = term.getCursorPos()
-              if x > 1 then
-                term.setCursorPos(x - 1, y)
-                write(" ")
-                term.setCursorPos(x - 1, y)
-              end
-            end
-          elseif a == keys.enter then
-            done = true
-          end
-        elseif ev == "mouse_click" then
-          local x, y = b, c
-          if y == th - 1 then
-            if x >= 1 and x <= 6 then
-              if page > 1 then page = page - 1 end
-              done = true
-            elseif x >= 8 and x <= 13 then
-              if page < pages then page = page + 1 end
-              done = true
-            elseif x >= 15 and x <= 20 then
-              return nil
-            end
-          elseif y >= 2 and y <= rows + 1 then
-            local idx = (page - 1) * rows + (y - 1)
-            if idx >= 1 and idx <= #lines then
-              return idx
-            end
-          end
-        end
-      end
-
-      local choice = input:gsub("^%s+", ""):gsub("%s+$", "")
-      if choice == "" then return nil end
-      if choice == "n" or choice == "N" then
-        if page < pages then page = page + 1 end
-      elseif choice == "p" or choice == "P" then
-        if page > 1 then page = page - 1 end
-      else
-        local idx = tonumber(choice)
-        if idx and idx >= 1 and idx <= #lines then
-          return idx
-        end
-      end
-    end
-  end
-
-  local plLines = {}
-  for i, p in ipairs(playlists) do
-    local tag = (p.specialType == 5) and " *" or ""
-    plLines[#plLines + 1] = ("%3d. %s (%s)%s"):format(i, tostring(p.name), tostring(p.trackCount), tag)
-  end
-
-  local plIdx = pick("我的歌单", plLines)
-  if not plIdx then return end
-  local pl = playlists[plIdx]
-
   print("正在加载曲目...")
-  local okDet, det = pcall(ncm.playlist_detail, { id = pl.id, cookie = cookie })
-  if not okDet or not det.body or not det.body.playlist then
-    print("歌单详情失败: " .. errText(det))
+  local ok, res = pcall(ncm.playlist_detail, { id = playlist.id, cookie = cookie })
+  local detail = ok and res.body and res.body.playlist
+  if not detail then
+    print("歌单详情失败: " .. errText(res))
     waitForEnter()
     return
   end
-  local detail = det.body.playlist
   local ids = {}
-  if detail.trackIds and #detail.trackIds > 0 then
-    for _, t in ipairs(detail.trackIds) do
-      ids[#ids + 1] = t.id
-    end
-  elseif detail.tracks then
-    for _, t in ipairs(detail.tracks) do
-      ids[#ids + 1] = t.id
-    end
-  end
+  local entries = detail.trackIds and #detail.trackIds > 0 and detail.trackIds or detail.tracks or {}
+  for _, entry in ipairs(entries) do ids[#ids + 1] = entry.id end
   if #ids == 0 then
     print("歌单是空的")
     waitForEnter()
@@ -684,81 +532,55 @@ local function doPlaylists()
   end
 
   local names = {}
-  for i = 1, #ids, 100 do
-    local chunk = {}
-    for j = i, math.min(i + 99, #ids) do
-      chunk[#chunk + 1] = tostring(ids[j])
-    end
-    local okS, sr = pcall(ncm.song_detail, { ids = table.concat(chunk, ","), cookie = cookie })
-    if okS and sr.body and sr.body.songs then
-      for _, s in ipairs(sr.body.songs) do
-        local artist = "?"
-        if s.artists and s.artists[1] then
-          artist = s.artists[1].name
-        end
-        names[s.id] = tostring(s.name) .. " - " .. tostring(artist)
-      end
+  for start = 1, #ids, 100 do
+    local batch = {}
+    for i = start, math.min(start + 99, #ids) do batch[#batch + 1] = tostring(ids[i]) end
+    local found, songs = pcall(ncm.song_detail, { ids = table.concat(batch, ","), cookie = cookie })
+    for _, song in ipairs(found and songs.body and songs.body.songs or {}) do
+      local artist = song.artists and song.artists[1] and song.artists[1].name or "?"
+      names[song.id] = tostring(song.name) .. " - " .. tostring(artist)
     end
   end
-
-  local trackLines = {}
-  for i, id in ipairs(ids) do
-    trackLines[#trackLines + 1] = ("%3d. %s"):format(i, names[id] or ("song " .. tostring(id)))
-  end
-
-  local tIdx = pick(tostring(pl.name), trackLines)
-  if not tIdx then return end
-
-  clearScreen()
-  print("播放模式:")
-  print("  1) 只播这一首")
-  print("  2) 从这里顺序播放")
-  print("  3) 列表循环")
-  print("  4) 单曲循环")
-  print("  5) 随机播放")
-  local mc = prompt("模式（回车 = 1）: ")
-  local mode = tonumber(mc) or 1
-  if mode < 1 or mode > 5 then mode = 1 end
-
-  local MODE_NAMES = { "单曲", "顺序", "列表循环", "单曲循环", "随机" }
-  local pos = tIdx
-  while true do
-    local id = ids[pos]
-    local name = names[id] or ("song " .. tostring(id))
-    clearScreen()
-    print(cut("正在播放: " .. name, tw))
-    print("模式: " .. MODE_NAMES[mode])
-    print("Ctrl+T 停止")
-    local okU, resU = pcall(ncm.song_url_v1, { id = id, level = "lossless", cookie = cookie })
-    local entry = okU and resU.body and resU.body.data and resU.body.data[1]
-    local url = entry and entry.url
-    if url and url ~= "" then
-      launchSpeakerProgram(url)
-    else
-      print("没有可播放音源，跳过...")
-      sleep(1)
-    end
-    if mode == 1 then
-      break
-    elseif mode == 4 then
-      -- repeat one: keep pos
-    elseif mode == 5 then
-      pos = math.random(#ids)
-    else
-      pos = pos + 1
-      if pos > #ids then
-        if mode == 3 then
-          pos = 1
-        else
-          break
-        end
-      end
-    end
-  end
-  print("播放完毕")
-  waitForEnter()
+  local tracks = {}
+  for i, id in ipairs(ids) do tracks[i] = { id = id, title = names[id] or ("歌曲 " .. tostring(id)) } end
+  browseTracks(tostring(playlist.name), tracks)
 end
 
+local function doPlaylists()
+  clearScreen()
+  if not cookie then
+    print("未登录（没有保存的凭据）")
+    waitForEnter()
+    return
+  end
+  print("正在加载歌单...")
+  local ok, acc = pcall(ncm.user_account, { cookie = cookie })
+  if not ok or not acc.body or not acc.body.profile then
+    print("账号检查失败: " .. errText(acc))
+    waitForEnter()
+    return
+  end
+  local found, res = pcall(ncm.user_playlist, { uid = acc.body.profile.userId, limit = 1000, cookie = cookie })
+  local playlists = found and res.body and res.body.playlist
+  if not playlists or #playlists == 0 then
+    print(playlists and "没有歌单" or ("歌单请求失败: " .. errText(res)))
+    waitForEnter()
+    return
+  end
+
+  local labels = {}
+  for i, playlist in ipairs(playlists) do
+    local tag = playlist.specialType == 5 and " *" or ""
+    labels[i] = ("%3d. %s (%s)%s"):format(i, tostring(playlist.name), tostring(playlist.trackCount), tag)
+  end
+  local anchor
+  while true do
+    local index = pickList("我的歌单", labels, anchor)
+    if not index then return end
+    anchor = index
+    openPlaylist(playlists[index])
+  end
+end
 
 local function doShowAccount()
   clearScreen()
@@ -823,6 +645,7 @@ local function main()
     print("  6) 查看账号")
     print("  7) 退出登录")
     print("  8) 退出")
+    print("  9) 解码 [" .. channelName() .. "]")
     print("")
 
     local choice = prompt("请选择: ")
@@ -840,6 +663,8 @@ local function main()
       doShowAccount()
     elseif choice == "7" then
       doLogout()
+    elseif choice == "9" then
+      chooseDecoder()
     elseif choice == "8" or choice == "q" or choice == "Q" then
       return
     else

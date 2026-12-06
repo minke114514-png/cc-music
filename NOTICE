@@ -2,7 +2,7 @@
 
 1. NeteaseCloudMusicApiLibCCT — colorgarden — GPL-2.0
    https://github.com/colorgarden/NeteaseCloudMusicApiLibCCT
-   本项目修改了 12 个文件（files/ncm/，文件头有修改标注）。
+   本项目包含定制文件（files/ncm/，文件头保留来源说明）。
 
 2. NeteaseCloudMusicApi — Binaryify — MIT
    https://github.com/Binaryify/NeteaseCloudMusicApi
@@ -15,9 +15,10 @@
 
 5. cc_speakerlib — MPL-2.0
    https://git.liulikeji.cn/xingluo/cc_speakerlib
+   修改版源码在 files/ncm/lib/speaker.lua，按 LICENSE-MPL-2.0 提供。
 
 6. qrcode-generator — kazuhikoarase — MIT
    https://github.com/kazuhikoarase/qrcode-generator
    内嵌于 qr-tool.html，保留原版权注释。
 
-第 3/4/5 项为安装时从上游获取，不随本项目再分发。
+第 3/4 项为安装时从上游获取。

@@ -12,7 +12,7 @@ CC:Tweaked 网易云音乐客户端（搜索 / 歌单 / 播放，中文界面）
 安装（需高级电脑 + HTTP + 扬声器；白名单含 cdn.jsdelivr.net、git.liulikeji.cn）：
 
 ```
-wget run https://cdn.jsdelivr.net/gh/minke114514-png/cc-music@main/install.lua
+wget run https://cdn.jsdelivr.net/gh/minke114514-png/cc-music@v1.0.0/install.lua
 ```
 
 登录：`ncm/cli` → `1) 登录` → 把屏幕链接粘到 `qr-tool.html` → 手机网易云 App 扫码确认。

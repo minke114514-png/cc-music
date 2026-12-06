@@ -4,7 +4,7 @@
 -- 流程: 环境检查 -> 安装官方 ncm 库与依赖 -> 覆盖定制客户端文件 -> 设置开机自启
 -- 不落地安装程序本身（wget run 在内存中执行），结束时只留下 /ncm/ 程序本体。
 
-local BASE = "https://cdn.jsdelivr.net/gh/minke114514-png/cc-music@main"
+local BASE = "https://cdn.jsdelivr.net/gh/minke114514-png/cc-music@v1.0.0"
 
 local function say(s) print(s) end
 local function fail(s)
